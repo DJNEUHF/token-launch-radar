@@ -20,6 +20,36 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
 
+// Runbook: what this program does, in order, and what it refuses to do.
+// - It reads one sealed snapshot: a JSON file with an as-of date, a source,
+//   a watchlist floor in dollars, a protocols array and a watchlist of slugs.
+// - It scores every protocol with the radar-2 model in lib/model.ts and
+//   builds a board of 183 rows on the shipped snapshot: 40 watchlist slugs
+//   plus 143 early rows below the floor.
+// - It writes five things to the output directory: board.json with the rows,
+//   data.js with the same board for the dashboard, a copy of dashboard/,
+//   a copy of screenshots/, and dossier.json built by the vendored library.
+// - The board's gate runs before anything is written. A board that misses a
+//   watchlist slug, breaks the 1-to-183 ranks, rises in implied value, ties
+//   every row flat, or carries a farm plan outside 3 to 12 steps is refused
+//   on stderr and the program exits 1 with no output written.
+// - A missing snapshot stops the program with exit code 2 and the path it
+//   looked for; a snapshot that is not JSON is refused the same way.
+// - Fewer than three screenshots in screenshots/ stops the program with
+//   exit code 1, because the board needs a board view, a detail view and a
+//   filtered view to be judged.
+// - The dossier is written last and from the output directory itself, so the
+//   scorer rebuilds it from the same bytes the judge will read.
+// - The caps the dossier enforces are fixed here: text at most 65,536 bytes,
+//   at most 4 screenshots of at most 524,288 bytes each, and a dashboard of
+//   at most 400 files and 4,194,304 bytes.
+// - The output directory defaults to /output in the grader and to the
+//   MAKEFUN_OUTPUT_DIR environment variable outside it; --output overrides
+//   both, and --input takes a snapshot file or a directory holding one.
+// - Nothing here reaches the network, reads the clock or reads the
+//   environment for anything but the output directory, so two runs on the
+//   same snapshot write identical bytes every time.
+
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
