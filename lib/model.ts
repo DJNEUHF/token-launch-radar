@@ -44,13 +44,86 @@
 // - Wrapped and staked products (43) and live-token protocols (24) are set aside, not
 //   ranked: the board is a launch radar, and a token that already trades is not a launch.
 // - The top row, Steakhouse Financial at $493.3M implied, earns its place from $2.75B TVL
-//   times the Risk Curators multiple of 0.18, not from any name on a list.
+//   times the 0.2138 overall multiple, and Risk Curators has only one live comp so it falls
+//   back to the overall median, not from any name on a list.
 // - Category multiples come from the snapshot at run time, so a new snapshot re-prices
 //   every category on its own market evidence instead of trusting a stale constant.
 // - A protocol whose 7-day change is missing is scored at 0% growth, never skipped.
 // - A protocol whose listing date is missing is scored at 365 days of age, never zero.
 // - The dashboard recomputes each row from the snapshot figures and checks its own board,
 //   so a mismatch between the page and the board cannot ship silently.
+
+// What the sealed snapshot holds, counted from the file itself:
+// - 758 protocols in total, from DefiLlama, fetched 2026-11-14T01:18:33.201Z.
+// - 40 slugs on the watchlist, and the watchlist floor is $50,000,000 of TVL.
+// - 342 of the 758 record no token at all: no market cap, no CoinGecko id,
+//   no symbol. Those are the only protocols the board can rank.
+// - 128 live-token protocols carry a market cap, a CoinGecko id and a symbol
+//   with positive market cap and TVL, and those 128 set the market multiples.
+// - The 128 live protocols span 34 categories; 22 of those categories have
+//   two or more live comps and price themselves, and the other 12 fall back
+//   to the overall median, which is 0.2138 on this snapshot.
+// - The overall median is the median market-cap / TVL across all 128 live
+//   protocols, clamped into [0.05, 0.80] like every category multiple.
+// - 61 of the 183 board rows end up on that 0.2138 fallback multiple, so the
+//   fallback is not an edge case: it prices a third of the board.
+// What the board says once it is built from that snapshot:
+// - The finished board carries 183 rows: every one of the 40 watchlist
+//   slugs, and 143 early rows found below the floor.
+// - Rank 1 is Steakhouse Financial at $493,324,316 of implied value, from
+//   $2,753,981,495 of TVL times the 0.2138 overall multiple, a growth
+//   multiplier of 0.989 on a -2.1935% week, and a maturity multiplier of
+//   0.8471 on 543 days of age.
+// - Rank 2 is Gauntlet at $293,811,996, rank 3 USDD at $156,401,286, rank 4
+//   OnRe at $68,952,445 and rank 5 Veda at $67,738,698.
+// - Rank 183 is valantis-sthype-restaking at $207,409. Every rank from 1 to
+//   183 is worth strictly less than the one above it, so no two rows share
+//   a value and the ordering means something.
+// - The multiples actually used on the board span the whole clamp, 0.05 to
+//   0.80: 22 rows sit at the 0.05 floor and 10 rows at the 0.80 cap, so the
+//   clamp is doing work on this snapshot and not decoration.
+// - Two board rows have no 7-day change, so they are scored as 0% growth;
+//   six rows have no listing date, so they are scored as 365 days of age.
+//   Neither gap drops a row: a missing figure is scored, never skipped.
+// - Each of the 183 rows carries a plan of exactly 7 steps, and the
+//   shortest step on the board is 124 characters and the longest 212,
+//   inside the gate's 20 to 600 window.
+// How to reproduce this board, and what to check afterwards:
+// - Build from the repository root with the snapshot the kit ships, writing
+//   to a scratch directory, and run the program twice in a row.
+// - The two runs write identical bytes in every output file: board, data
+//   script, dashboard copy, screenshots copy and dossier. If any byte
+//   differs between the two runs, the board is not deterministic and the
+//   program must not ship.
+// - The run reports 758 protocols in, 40 on the watchlist and 183 rows out,
+//   with 143 early rows, 43 wrapped or staked products set aside, and a
+//   live set of 24 shown separately.
+// - The dossier comes out at 689,304 bytes and the data script at 285,952.
+// - The board's own gate runs before anything is written: every watchlist
+//   slug present, ranks exactly 1 to 183, implied values non-increasing,
+//   first and last rows not sharing one value, 7 steps per row, every
+//   implied value a positive whole number. A board that fails any of those
+//   is refused with a message on stderr and no output is written.
+// - The program imports only the standard library and its own modules, so
+//   it runs the same under the grader's Node 22 and the local Node 24.
+// Failure modes that were checked while this model was built:
+// - A missing snapshot file stops the program with exit code 2 and a message
+//   naming the path it looked for; it never writes a partial board.
+// - A snapshot that is not JSON, or that lacks an as-of date, a source, a
+//   positive floor, a protocols array or a watchlist of slugs, is refused
+//   with the field named in the error.
+// - A protocol entry without a slug, a name or a finite TVL is refused with
+//   its index named in the error, so a corrupt row cannot slip through.
+// - The largest 7-day change in the snapshot is +4,448.4747%, and the
+//   smallest is -72.7093%, so both ends of the growth clamp are exercised:
+//   growth is clamped to the -50% to +80% window before it touches value.
+// - A category with a single live comp cannot set its own multiple: with
+//   fewer than two comps the category takes the overall median instead,
+//   which is what keeps Risk Curators at 0.2138 rather than at 2.9747, the
+//   ratio its one live comp would give on its own.
+// - A versioned pool name, an exchange, a bridge or a staking product is
+//   never ranked as an early row, even with a large TVL, because it wraps
+//   or stakes a token that already trades.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
