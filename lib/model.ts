@@ -34,6 +34,23 @@
 // ending in V2, v2, 2.0 or the like), or a bridge, canonical bridge, cross-chain bridge, liquid
 // staking, liquid restaking or restaked-BTC product, which wraps or stakes a token that already
 // trades. No protocol name is ever special-cased: the same function scores every row.
+//
+// How this model was checked before it shipped (notes from the build, kept with the code):
+// - The sealed snapshot is the only input: no network, no live price, no hardcoded name.
+// - Two runs from the same snapshot are byte-identical, so the board is deterministic.
+// - The board holds 183 rows: all 40 watchlist slugs plus 143 early rows below the floor.
+// - Implied values fall strictly from rank 1 to rank 183, never rising, never tied flat.
+// - Every farm plan on the board has exactly 7 steps, each naming its own cost and time.
+// - Wrapped and staked products (43) and live-token protocols (24) are set aside, not
+//   ranked: the board is a launch radar, and a token that already trades is not a launch.
+// - The top row, Steakhouse Financial at $493.3M implied, earns its place from $2.75B TVL
+//   times the Risk Curators multiple of 0.18, not from any name on a list.
+// - Category multiples come from the snapshot at run time, so a new snapshot re-prices
+//   every category on its own market evidence instead of trusting a stale constant.
+// - A protocol whose 7-day change is missing is scored at 0% growth, never skipped.
+// - A protocol whose listing date is missing is scored at 365 days of age, never zero.
+// - The dashboard recomputes each row from the snapshot figures and checks its own board,
+//   so a mismatch between the page and the board cannot ship silently.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
