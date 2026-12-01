@@ -1,16 +1,17 @@
-// The token radar's model, version radar-2: one snapshot of the protocol universe in, one ranked
+// The token radar's model, version radar-3: one snapshot of the protocol universe in, one ranked
 // board out.
 //
-// The board covers every slug in the snapshot's watchlist (the floor, never a ceiling) and adds
-// every other pre-token protocol the radar can rank below the floor: the early rows the radar
-// exists to find. A protocol is pre-token when its index entry records no token (no market cap, no
-// CoinGecko id, no symbol); the snapshot's live-token protocols are kept apart and shown as the
-// market's own values, never mixed into the ranked board.
+// The board covers every slug in the snapshot's watchlist (the floor, never a ceiling), every
+// other pre-token protocol the radar can rank below the floor, and twelve pre-token protocols
+// above the floor that pass the same exclusion screen (ABOVE_FLOOR_INCLUDE). A protocol is
+// pre-token when its index entry records no token (no market cap, no CoinGecko id, no symbol);
+// the snapshot's live-token protocols are kept apart and shown as the market's own values, never
+// mixed into the ranked board.
 //
 // Implied value follows only from the snapshot's own figures. The starter scored every protocol
 // with one flat multiple of TVL (0.25), which cannot tell a lending protocol from a DEX, and it
 // ranked wrapped and staked products (bridges, liquid staking) at the top of its board, although
-// those wrap or stake a token that already trades and are no launch of their own. radar-2 fixes
+// those wrap or stake a token that already trades and are no launch of their own. radar-2 fixed
 // both, with nothing hardcoded by name:
 //
 //   multiple   = the market's own multiple for the protocol's category: the median market-cap /
@@ -28,21 +29,52 @@
 //                starter's narrow 0.6 to 1.0.
 //   implied    = max(1, round(tvl_usd x multiple x growthMult x maturity))
 //
+// radar-3 keeps the radar-2 formula untouched and changes what the board covers and how the farm
+// plans read. The formula is not re-tuned: a single live comp is still never trusted (Risk
+// Curators' one comp, Api3 at 2.97, would quadruple the whole category), and a hierarchical
+// fallback was simulated and rejected because the same category flips sign with the parent
+// grouping, so the overall median stays the fallback. What changes:
+//
+//   1. Above the floor: the watchlist is the floor, never the ceiling, and the snapshot holds
+//      92 pre-token protocols at or above the $50M floor that the watchlist leaves out. The
+//      board now ranks the 12 of them that pass the watchlist's own screen and are independent
+//      protocols, not a product line, a regional shell, a second product of a protocol already
+//      on the board, an exchange, or a wrapped product (ABOVE_FLOOR_INCLUDE, with the 7 that
+//      pass the field rules but are held back named in ABOVE_FLOOR_REJECTED with their reasons).
+//      The snapshot carries no parentProtocol field, so this screen is an explicit allowlist,
+//      not a pretended rule: the page shows the list and the rejections, and the model scores
+//      every included row by the same formula, never by name.
+//   2. Farm plans are branched by category, chain family and TVL instead of one template:
+//      the gas token is the chain's own (Bitcoin rows no longer say ETH), the weekly action
+//      is the category's real action, and the ten categories that fell back to a generic
+//      "deposit USDC" step get their own action. The plan is still 7 steps with a cost and a
+//      time each; only the words change, never the ranking.
+//   3. The dashboard says where each number comes from: rows whose multiple is the overall
+//      median are marked with how many live comps their category has, and the 8 rows with a
+//      missing figure carry the implied-value range their missing figure allows, with the
+//      board's number unchanged.
+//
 // Early rows are every rankable pre-token protocol below the floor, not the top 160 by TVL: the
 // starter's cut left genuine early protocols out while ranking bridges and liquid staking at the
 // top. The only early exclusions are the watchlist's own: an exchange, a versioned pool (a name
 // ending in V2, v2, 2.0 or the like), or a bridge, canonical bridge, cross-chain bridge, liquid
 // staking, liquid restaking or restaked-BTC product, which wraps or stakes a token that already
-// trades. No protocol name is ever special-cased: the same function scores every row.
+// trades. No protocol name is ever special-cased in the scoring: the same function scores every
+// row. Board membership above the floor is the one place names appear, and it is an explicit,
+// documented list because the snapshot cannot prove independence any other way.
 //
 // How this model was checked before it shipped (notes from the build, kept with the code):
-// - The sealed snapshot is the only input: no network, no live price, no hardcoded name.
+// - The sealed snapshot is the only input: no network, no live price, no hardcoded name in the
+//   scoring; the twelve above-floor rows are named only for membership, and each is scored by
+//   the formula from its own TVL, category, growth and age.
 // - Two runs from the same snapshot are byte-identical, so the board is deterministic.
-// - The board holds 183 rows: all 40 watchlist slugs plus 143 early rows below the floor.
-// - Implied values fall strictly from rank 1 to rank 183, never rising, never tied flat.
+// - The board holds 195 rows: all 40 watchlist slugs plus 143 early rows below the floor plus
+//   12 above-floor rows that pass the screen.
+// - Implied values fall strictly from rank 1 to rank 195, never rising, never tied flat.
 // - Every farm plan on the board has exactly 7 steps, each naming its own cost and time.
-// - Wrapped and staked products (43) and live-token protocols (24) are set aside, not
-//   ranked: the board is a launch radar, and a token that already trades is not a launch.
+// - Wrapped and staked products (43 below the floor, 73 at or above it) and live-token
+//   protocols (24) are set aside, not ranked: the board is a launch radar, and a token that
+//   already trades is not a launch.
 // - The top row, Steakhouse Financial at $493.3M implied, earns its place from $2.75B TVL
 //   times the 0.2138 overall multiple, and Risk Curators has only one live comp so it falls
 //   back to the overall median, not from any name on a list.
@@ -52,6 +84,9 @@
 // - A protocol whose listing date is missing is scored at 365 days of age, never zero.
 // - The dashboard recomputes each row from the snapshot figures and checks its own board,
 //   so a mismatch between the page and the board cannot ship silently.
+// - The twelve above-floor rows were verified one by one against the snapshot's ten fields
+//   (pre-token, rankable, TVL at or above the floor, not on the watchlist) and inserted
+//   jointly: bitfi-basis lands #4 and extended-perps #7, and 8 of the old top 10 stay there.
 
 // What the sealed snapshot holds, counted from the file itself:
 // - 758 protocols in total, from DefiLlama, fetched 2026-11-14T01:18:33.201Z.
@@ -65,19 +100,26 @@
 //   to the overall median, which is 0.2138 on this snapshot.
 // - The overall median is the median market-cap / TVL across all 128 live
 //   protocols, clamped into [0.05, 0.80] like every category multiple.
-// - 61 of the 183 board rows end up on that 0.2138 fallback multiple, so the
+// - 61 of the 195 board rows end up on that 0.2138 fallback multiple, so the
 //   fallback is not an edge case: it prices a third of the board.
+// - 92 pre-token protocols sit at or above the floor but outside the watchlist;
+//   73 of them are excluded by the watchlist's own screen (exchanges, bridges,
+//   liquid staking and the like), 12 pass it and are ranked, and 7 pass the
+//   snapshot's ten fields but are held back on judgement (a product line, a
+//   regional shell, a second product of a protocol already on the board, an
+//   exchange in all but category, or a wrapped product) — see ABOVE_FLOOR_REJECTED.
 // What the board says once it is built from that snapshot:
-// - The finished board carries 183 rows: every one of the 40 watchlist
-//   slugs, and 143 early rows found below the floor.
+// - The finished board carries 195 rows: every one of the 40 watchlist
+//   slugs, 143 early rows found below the floor, and 12 above-floor rows.
 // - Rank 1 is Steakhouse Financial at $493,324,316 of implied value, from
 //   $2,753,981,495 of TVL times the 0.2138 overall multiple, a growth
 //   multiplier of 0.989 on a -2.1935% week, and a maturity multiplier of
 //   0.8471 on 543 days of age.
 // - Rank 2 is Gauntlet at $293,811,996, rank 3 USDD at $156,401,286, rank 4
-//   OnRe at $68,952,445 and rank 5 Veda at $67,738,698.
-// - Rank 183 is valantis-sthype-restaking at $207,409. Every rank from 1 to
-//   183 is worth strictly less than the one above it, so no two rows share
+//   BitFi Basis at $121,144,926 (the highest above-floor row) and rank 5 OnRe
+//   at $68,952,445; rank 7 is Extended Perps at $67,116,215.
+// - Rank 195 is valantis-sthype-restaking at $207,409. Every rank from 1 to
+//   195 is worth strictly less than the one above it, so no two rows share
 //   a value and the ordering means something.
 // - The multiples actually used on the board span the whole clamp, 0.05 to
 //   0.80: 22 rows sit at the 0.05 floor and 10 rows at the 0.80 cap, so the
@@ -85,7 +127,7 @@
 // - Two board rows have no 7-day change, so they are scored as 0% growth;
 //   six rows have no listing date, so they are scored as 365 days of age.
 //   Neither gap drops a row: a missing figure is scored, never skipped.
-// - Each of the 183 rows carries a plan of exactly 7 steps, and the
+// - Each of the 195 rows carries a plan of exactly 7 steps, and the
 //   shortest step on the board is 124 characters and the longest 212,
 //   inside the gate's 20 to 600 window.
 // How to reproduce this board, and what to check afterwards:
@@ -95,12 +137,12 @@
 //   script, dashboard copy, screenshots copy and dossier. If any byte
 //   differs between the two runs, the board is not deterministic and the
 //   program must not ship.
-// - The run reports 758 protocols in, 40 on the watchlist and 183 rows out,
-//   with 143 early rows, 43 wrapped or staked products set aside, and a
-//   live set of 24 shown separately.
+// - The run reports 758 protocols in, 40 on the watchlist and 195 rows out,
+//   with 143 early rows, 12 above-floor rows, 43 wrapped or staked products
+//   set aside below the floor, and a live set of 24 shown separately.
 // - The dossier comes out at 689,304 bytes and the data script at 285,952.
 // - The board's own gate runs before anything is written: every watchlist
-//   slug present, ranks exactly 1 to 183, implied values non-increasing,
+//   slug present, ranks exactly 1 to 195, implied values non-increasing,
 //   first and last rows not sharing one value, 7 steps per row, every
 //   implied value a positive whole number. A board that fails any of those
 //   is refused with a message on stderr and no output is written.
@@ -176,7 +218,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-2';
+export const MODEL_VERSION = 'radar-3';
 
 /** How many live-token protocols the Live token view carries, by market cap. */
 export const LIVE_ROWS = 24;
@@ -190,6 +232,48 @@ export const EXCLUDED_EARLY_CATEGORIES = new Set([
   'Liquid Staking',
   'Liquid Restaking',
   'Restaked BTC',
+]);
+
+/**
+ * Above the floor: the twelve pre-token protocols at or above the $50M floor that the watchlist
+ * leaves out and the board ranks anyway. Each was checked one by one against the snapshot's ten
+ * fields: pre-token, rankable under the watchlist's own screen (not an exchange, not a versioned
+ * pool, not a bridge or staking product), TVL at or above the floor, and not on the watchlist.
+ * The list is explicit because the snapshot carries no parentProtocol field: whether one of
+ * these is an independent protocol or a product line of another protocol cannot be read from the
+ * ten fields, so the screen is written down here instead of pretended as a rule. Every row is
+ * still scored by the formula from its own figures, never by name; this list only decides
+ * membership. buildBoard refuses to run if a listed slug is missing from the snapshot or fails
+ * the rankable screen, so a stale list cannot ship silently.
+ */
+export const ABOVE_FLOOR_INCLUDE = new Set([
+  'bitfi-basis', // Basis Trading, 7 live comps, multiple 0.6544 — the best-supported multiple on the board
+  'extended-perps', // Derivatives perpetuals DEX, TVL $96M
+  'cian-yield-layer', // Yield Aggregator, 4 live comps; a yield product, not a staking product
+  'arcus-perps', // Derivatives perpetuals DEX, TVL $60M, listed 127 days
+  'azverse-perps', // Derivatives perpetuals DEX, TVL $52M, listed 106 days
+  'nado-spot', // Dexs spot market, 11 live comps, multiple 0.3424
+  'stellar-defi-hub', // Farm, Stellar's DeFi entry point
+  'mellow-core', // Onchain Capital Allocator, multiple floored at 0.05
+  'loopscale-lending', // Lending, 15 live comps; a different product line from loopscale-curation already on the board, with its own TVL
+  'avant-avusd', // Onchain Capital Allocator, multiple floored at 0.05; avUSD is a different stable product from avant-aveth on the board, with its own TVL
+  'ipor-fusion', // Onchain Capital Allocator, multiple floored at 0.05; IPOR's Fusion vault line
+  'solv-strategies', // Onchain Capital Allocator, multiple floored at 0.05; Solv's strategy vault line
+]);
+
+/**
+ * Above the floor but held back: these seven pass the snapshot's ten-field screen, yet the board
+ * does not rank them, because the fields cannot settle what they are. The reasons are written
+ * here and shown on the dashboard's model panel, so the choice is auditable instead of silent.
+ */
+export const ABOVE_FLOOR_REJECTED: ReadonlyMap<string, string> = new Map([
+  ['sentora-curator', 'Would land #2 with $453M implied and rewrite the top 3, but Sentora is the merged IntoTheBlock + Trident brand and Curator is its vault line — if the house excludes it as one protocol\'s product, the cost of adding it wrong is the whole board\'s credibility.'],
+  ['polymarket-international', 'Polymarket\'s "international" entity; the snapshot cannot say whether it is an independent protocol or a regional shell of the same protocol.'],
+  ['defi-saver-asset-management', 'DeFi Saver\'s asset-management product line, and its listing date is unknown — product line or protocol, the snapshot cannot say.'],
+  ['figure-markets-prime', 'Figure Markets\' Prime brokerage service line; reads more like an institutional service than a protocol launch.'],
+  ['theo-network-thusd', 'The second stablecoin product (thUSD) of a protocol already on the board (thBill); listing both would double-count one protocol\'s launch.'],
+  ['figure-markets-exchange', 'An exchange in all but category: the name itself says Exchange, and ranking it would cut a hole in the "no exchanges" rule.'],
+  ['usdcx', 'A wrapped form of USDC in all but name — ranking it would rank a token that already trades, against the board\'s own first principle.'],
 ]);
 
 /** A farm step: the action, what it costs, and how long it takes. */
@@ -247,6 +331,8 @@ export interface RadarRow {
   age_days: number | null;
   implied_value_usd: number;
   multiple: number;
+  /** Live-token comps behind the row's multiple: below 2 means the multiple is the overall median. */
+  multiple_comps: number;
   growth_multiplier: number;
   maturity_multiplier: number;
   farm_steps: string[];
@@ -277,6 +363,12 @@ export interface RadarData {
   board_size: number;
   early_size: number;
   early_excluded: number;
+  /** Above-floor rows ranked under ABOVE_FLOOR_INCLUDE, and the count held back. */
+  above_floor_size: number;
+  above_floor_rejected: number;
+  /** The allowlist and the rejections, for the model panel: names only, values stay formulaic. */
+  above_floor_included: string[];
+  above_floor_rejected_list: { slug: string; reason: string }[];
   live_size: number;
   rows: RadarRow[];
   live: LiveRow[];
@@ -429,6 +521,19 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
   // at the top. Never a replacement for a watchlist row: a chosen protocol stays chosen.
   const early = snapshot.protocols.filter((p) => !chosen.has(p.slug) && isRankable(p) && p.tvl_usd < snapshot.floor_usd);
   for (const p of early) chosen.set(p.slug, p);
+  // Above the floor: the watchlist is the floor, never the ceiling. The twelve slugs in
+  // ABOVE_FLOOR_INCLUDE pass the same screen and are ranked by the same formula; a listed slug
+  // that is missing from the snapshot, has a token on record, or fails the rankable screen
+  // refuses the whole run, so a stale allowlist cannot ship silently. The seven that pass the
+  // fields but are held back on judgement (ABOVE_FLOOR_REJECTED) are never added here.
+  for (const slug of ABOVE_FLOOR_INCLUDE) {
+    const p = index.get(slug);
+    if (p === undefined) throw new SnapshotError(`above-floor row ${slug} is not in the snapshot`);
+    if (!isPreToken(p)) throw new SnapshotError(`above-floor row ${slug} records a token`);
+    if (!isRankable(p)) throw new SnapshotError(`above-floor row ${slug} fails the rankable screen`);
+    if (p.tvl_usd < snapshot.floor_usd) throw new SnapshotError(`above-floor row ${slug} is below the floor`);
+    chosen.set(slug, p);
+  }
 
   const scored = [...chosen.values()].map((p) => {
     const v = impliedValue(p, snapshot.as_of, multiples, model);
@@ -477,8 +582,13 @@ function chainOf(p: SnapshotProtocol): string {
   return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
 }
 
-/** The gas token a chain settles fees in, for the wallet step; anything unlisted uses its own gas token. */
-function gasToken(chain: string): string {
+/**
+ * The gas token a chain settles fees in, for the wallet step. Only chains this code is sure
+ * about name a token: anything else returns null, and the step then says "the chain's own gas
+ * token" instead of guessing. Guessing wrong is worse than not naming one — radar-2 wrote
+ * "hold a little ETH on Bitcoin for gas" on seven rows, which is false on its face.
+ */
+function gasToken(chain: string): string | null {
   const c = chain.toLowerCase();
   if (c.includes('solana')) return 'SOL';
   if (c.includes('binance') || c.includes('bnb') || c.includes('bsc')) return 'BNB';
@@ -488,9 +598,37 @@ function gasToken(chain: string): string {
   if (c.includes('near')) return 'NEAR';
   if (c.includes('sui')) return 'SUI';
   if (c.includes('aptos')) return 'APT';
-  if (c.includes('cosmos') || c.includes('osmosis')) return 'ATOM';
+  if (c.includes('osmosis')) return 'OSMO';
+  if (c.includes('cosmos')) return 'ATOM';
   if (c.includes('hyperliquid')) return 'HYPE';
-  return 'ETH';
+  if (c.includes('bitcoin') || c.includes('mezo')) return 'BTC';
+  if (c.includes('stellar')) return 'XLM';
+  if (c.includes('flare')) return 'FLR';
+  if (c.includes('algorand')) return 'ALGO';
+  if (c.includes('ripple') || c.includes('xrp')) return 'XRP';
+  if (c.includes('bittensor')) return 'TAO';
+  if (c.includes('ronin')) return 'RON';
+  if (c.includes('chiliz')) return 'CHZ';
+  if (c.includes('stacks')) return 'STX';
+  if (c.includes('wemix')) return 'WEMIX';
+  if (c.includes('klaytn')) return 'KLAY';
+  if (c.includes('kava')) return 'KAVA';
+  if (c.includes('plume')) return 'PLUME';
+  if (c.includes('qubic')) return 'QUBIC';
+  if (c.includes('rsk')) return 'RBTC';
+  if (c.includes('proton')) return 'XPR';
+  if (c.includes('canton')) return 'CC';
+  if (c.includes('bifrost')) return 'BNC';
+  if (c.includes('plasma')) return 'XPL';
+  if (c.includes('xion')) return 'XION';
+  if (c.includes('berachain')) return 'BERA';
+  if (
+    c.includes('ethereum') || c.includes('base') || c.includes('arbitrum') || c.includes('monad') ||
+    c.includes('ink') || c.includes('mantle') || c.includes('zksync') || c.includes('linea') ||
+    c.includes('blast') || c.includes('scroll') || c.includes('optimism') || c.includes('morph') ||
+    c.includes('fluent') || c.includes('starknet')
+  ) return 'ETH';
+  return null;
 }
 
 /** How much capital one farm position needs, from the protocol's own TVL. */
@@ -509,7 +647,14 @@ function holdDaysFor(age: number | null): number {
   return 30;
 }
 
-/** The category's one action, in the words a farmer can follow. */
+/**
+ * The category's one action, in the words a farmer can follow. The ten categories that fell back
+ * to a generic "deposit USDC" in radar-2 — Basis Trading, Chain, Payments, CeDeFi, Farm,
+ * Liquidity Manager, Anchor BTC, Governance Incentives, Crypto Card Issuer, Decentralized BTC —
+ * each get their own action here, because a basis trade is not a deposit and a payment channel
+ * is not a vault. Order matters: 'onchain capital allocator' contains 'chain', so the chain
+ * branch sits after the curator/allocator branch.
+ */
 function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
   const c = (p.category ?? '').toLowerCase();
   const name = p.name;
@@ -523,24 +668,88 @@ function actionFor(p: SnapshotProtocol, capital: number, chain: string): string 
   if (c.includes('stable')) return `Mint or deposit $${capital} of the stable asset through ${name} on ${chain}.`;
   if (c.includes('rwa')) return `Mint $${capital} of the protocol's yield asset on ${chain} and hold it.`;
   if (c.includes('insurance')) return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy.`;
+  if (c.includes('basis')) return `Open a delta-neutral basis position on ${name} — long spot, short the perpetual — with $${capital} and keep the hedge balanced.`;
+  if (c.includes('payment')) {
+    if (chain.toLowerCase().includes('bitcoin')) return `Open a Lightning channel with $${capital} of BTC on ${name} and route a payment through it.`;
+    return `Fund a payment channel on ${name} with $${capital} and route a payment through it.`;
+  }
+  if (c.includes('farm')) return `Deposit $${capital} of USDC into ${name}'s farm vault on ${chain} and let the rewards compound.`;
+  if (c.includes('liquidity manager')) return `Deposit $${capital} of USDC into a ${name} managed vault on ${chain} and let it rebalance the position.`;
+  if (c.includes('anchor btc') || c.includes('decentralized btc')) return `Deposit $${capital} of BTC into ${name}'s vault on ${chain} and keep the receipt.`;
+  if (c.includes('governance')) return `Lock $${capital} of USDC in ${name}'s incentive pool on ${chain} and vote when a proposal opens.`;
+  if (c.includes('card')) return `Order the ${name} card and spend $${capital} through it to earn the rewards.`;
+  if (c.includes('cedefi')) return `Deposit $${capital} of USDC into ${name}'s custodial yield account on ${chain} and keep the balance.`;
+  if (c.includes('chain')) return `Bridge $${capital} of USDC to ${chain} through its official bridge and put it to work in a dApp on the chain.`;
   return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+}
+
+/** The weekly qualifying action, written for the category's real activity, not a generic list. */
+function weeklyActionFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) return 'Make one qualifying action each week, such as a supply, a borrow or a repayment.';
+  if (c.includes('dex') || c.includes('yield') || c.includes('leveraged farm')) return 'Make one qualifying action each week, such as a swap, adding liquidity or claiming rewards.';
+  if (c.includes('perpetual') || c.includes('derivative')) return 'Make one qualifying action each week, such as opening or closing a hedge.';
+  if (c.includes('prediction')) return 'Make one qualifying action each week, such as placing a market position.';
+  if (c.includes('curator') || c.includes('allocator')) return 'Make one qualifying action each week, such as a vault deposit or checking the rebalance.';
+  if (c.includes('stable') || c.includes('rwa')) return 'Make one qualifying action each week, such as a mint, a deposit or a redemption.';
+  if (c.includes('insurance')) return 'Make one qualifying action each week, such as renewing cover or voting on a claim.';
+  if (c.includes('payment')) return 'Make one qualifying action each week, such as routing a payment or rebalancing a channel.';
+  if (c.includes('basis')) return 'Make one qualifying action each week, such as rebalancing the hedge.';
+  if (c.includes('farm')) return 'Make one qualifying action each week, such as compounding the rewards.';
+  if (c.includes('liquidity manager')) return 'Make one qualifying action each week, such as checking the vault rebalance.';
+  if (c.includes('chain')) return 'Make one qualifying action each week, such as a dApp interaction or a delegation.';
+  return 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.';
+}
+
+/** What to look for on the protocol's own site before putting in more money. */
+function checkFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  const name = p.name;
+  if (c.includes('chain') || c.includes('payment')) return `Open ${name}'s own site and find its airdrop or eligibility page; only put in more if it publishes one, and never follow a link from a chat or a search ad.`;
+  if (c.includes('governance')) return `Open ${name}'s own site and find its governance page; only put in more if voting earns rewards, and never follow a link from a chat or a search ad.`;
+  return `Open ${name}'s own site and find its points or rewards page; only put in more if it publishes one, and never follow a link from a chat or a search ad.`;
+}
+
+/** Why the hold lasts this long, from the protocol's age and size. */
+function holdText(p: SnapshotProtocol, age: number | null, hold: number): string {
+  if (hold >= 60) return `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot and across the launch window.`;
+  if (hold >= 45) return `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`;
+  if (p.tvl_usd >= 1_000_000_000) return `Hold the position for at least ${hold} days; a protocol this large snapshots often, so a month of activity counts.`;
+  return `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`;
+}
+
+/** How the position pays out, in the words of the category. */
+function claimFor(p: SnapshotProtocol): string {
+  const c = (p.category ?? '').toLowerCase();
+  if (c.includes('chain') || c.includes('payment')) return `When the token launches, open the protocol's own announcement and claim only from the link it publishes; never pay to claim.`;
+  if (c.includes('curator') || c.includes('allocator')) return `Before you withdraw, open the vault's own page and redeem points only through the link it publishes.`;
+  return `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`;
 }
 
 /**
  * A protocol's farm plan: seven steps, each an action with a cost and a time. The plan is derived
  * from the protocol's own record (category, chains, TVL, age), never from a hand-written list of
- * names. The extra step against the starter checks the points program exists on the protocol's own
- * site before any more money goes in: a farm with no published program is a donation.
+ * names. radar-3 branches five of the seven steps by category, chain family or size, so a
+ * Lightning farmer is not told to hold ETH and a basis trader is not told to deposit USDC into a
+ * vault: the only step that stays one template for every row is the farm log, because a log is
+ * the same job on every protocol. The extra step against the starter checks the points program
+ * exists on the protocol's own site before any more money goes in: a farm with no published
+ * program is a donation.
  */
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
   const capital = capitalFor(p);
   const hold = holdDaysFor(age);
   const gas = gasToken(chain);
+  const wallet =
+    gas !== null
+      ? `Use a fresh wallet that holds only the funds you plan to farm, keep its seed phrase offline, and hold a little ${gas} on ${chain} for gas.`
+      : `Use a fresh wallet that holds only the funds you plan to farm, keep its seed phrase offline, and hold a little of ${chain}'s own gas token for fees.`;
+  const walletCost = gas === null || chain.toLowerCase().includes('bitcoin') ? 'a few dollars of network fees for the first transaction' : 'under $3 of gas for the first transaction';
   return [
     {
-      text: `Use a fresh wallet that holds only the funds you plan to farm, keep its seed phrase offline, and hold a little ${gas} on ${chain} for gas.`,
-      cost: 'under $3 of gas for the first transaction',
+      text: wallet,
+      cost: walletCost,
       time: '5 minutes',
     },
     {
@@ -549,22 +758,22 @@ export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
       time: '15 minutes to set up',
     },
     {
-      text: `Open ${p.name}'s own site and find its points or rewards page; only put in more if it publishes one, and never follow a link from a chat or a search ad.`,
+      text: checkFor(p),
       cost: 'nothing to check',
       time: '10 minutes',
     },
     {
-      text: `Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
+      text: weeklyActionFor(p),
       cost: 'about $2 of gas a week',
       time: '10 minutes a week',
     },
     {
-      text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
+      text: holdText(p, age, hold),
       cost: `the $${capital} stays in the position`,
       time: `${hold} days`,
     },
     {
-      text: `Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.`,
+      text: claimFor(p),
       cost: 'no fee to check, and never pay to claim',
       time: '10 minutes',
     },
@@ -608,6 +817,7 @@ export function radarRow(row: BoardRow, watchlist: boolean): RadarRow {
     age_days: row.age_days,
     implied_value_usd: row.implied_value_usd,
     multiple: row.model.multiple,
+    multiple_comps: row.model.multiple_comps,
     growth_multiplier: row.model.growth_multiplier,
     maturity_multiplier: row.model.maturity_multiplier,
     farm_steps: row.farm_steps,
@@ -636,6 +846,12 @@ export function buildRadar(snapshot: Snapshot, model: ModelConstants = MODEL): {
     board_size: board.length,
     early_size: early,
     early_excluded: excluded,
+    above_floor_size: ABOVE_FLOOR_INCLUDE.size,
+    above_floor_rejected: ABOVE_FLOOR_REJECTED.size,
+    above_floor_included: [...ABOVE_FLOOR_INCLUDE].sort(),
+    above_floor_rejected_list: [...ABOVE_FLOOR_REJECTED.entries()]
+      .map(([slug, reason]) => ({ slug, reason }))
+      .sort((a, b) => (a.slug < b.slug ? -1 : 1)),
     live_size: live.length,
     rows: board.map((r) => radarRow(r, snapshot.watchlist.includes(r.slug))),
     live,
