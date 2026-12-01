@@ -1,13 +1,12 @@
-// Token Radar's dashboard, model radar-2. It reads window.RADAR (written beside dashboard/ by
+// Token Radar's dashboard, model radar-3. It reads window.RADAR (written beside dashboard/ by
 // main.ts) and renders the ranked board, a filterable table, a per-protocol detail drawer with the
 // model's own inputs and the protocol's farm plan. No network: every byte it shows is in data.js.
 //
-// radar-2 against the starter: the implied value is TVL times the market's own multiple for the
-// protocol's category (the median market-cap / TVL of that category's live-token protocols, carried
-// per row as `multiple`), times a saturating growth multiplier and a wider maturity multiplier; the
-// farm plan is carried per row in data.js (derived in lib/model.ts from the protocol's category,
-// chains, TVL and age, seven steps with a cost and a time each) and rendered as carried, so the
-// screenshots and board.json can never drift apart. The page still recomputes a row's implied
+// radar-3 against radar-2: the board grows from 183 to 195 rows with twelve above-floor protocols
+// that pass the watchlist's own screen, the farm plans are branched by category, chain family and
+// size, and the detail view says where each number comes from — rows whose multiple is the overall
+// median are marked with how many live comps their category has, and rows with a missing figure
+// show the implied-value range the gap allows. The page still recomputes a row's implied
 // value from the snapshot figures and checks it against the number board.json carries.
 (function () {
   'use strict';
@@ -43,6 +42,13 @@
     var growthMult = 1 + (growth / 100) * model.growth_weight;
     var age = row.age_days === null || row.age_days === undefined ? model.unknown_age_days : row.age_days;
     var maturity = model.maturity_floor + (Math.min(Math.max(age, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
+    return Math.max(1, Math.round(row.tvl_usd * row.multiple * growthMult * maturity));
+  }
+  // The same arithmetic with the maturity multiplier fixed: for rows whose listing date is
+  // missing, the detail view shows what the implied value would be at 0 days and at 3 years.
+  function impliedWithMaturity(row, model, maturity) {
+    var growth = Math.min(model.growth_cap, Math.max(model.growth_floor, row.change_7d === null || row.change_7d === undefined ? 0 : row.change_7d));
+    var growthMult = 1 + (growth / 100) * model.growth_weight;
     return Math.max(1, Math.round(row.tvl_usd * row.multiple * growthMult * maturity));
   }
 
@@ -127,15 +133,17 @@
   }
 
   function lede() {
+    var belowFloor = DATA.early_size - DATA.above_floor_size;
     return el('section', { class: 'lede' },
       el('div', null,
         el('h1', { text: DATA.watchlist_size + ' watchlist protocols, ranked by implied value' }),
-        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + DATA.early_size + ' pre-token protocols below that floor, and sets ' + DATA.early_excluded + ' wrapped and staked products aside: they wrap a token that already trades, so they are no launch of their own. Implied value is a model, not a promise.' })
+        el('p', { text: 'The watchlist is the floor: every protocol with at least $' + Math.round(DATA.floor_usd / 1e6) + 'M of TVL and no token on record. The early radar adds ' + belowFloor + ' pre-token protocols below that floor, plus ' + DATA.above_floor_size + ' above it that pass the same screen, and sets ' + DATA.early_excluded + ' wrapped and staked products aside: they wrap a token that already trades, so they are no launch of their own. Implied value is a model, not a promise.' })
       ),
       el('div', { class: 'facts' },
         el('div', { class: 'fact' }, el('span', { text: 'Watchlist covered' }), el('b', { text: DATA.watchlist_size + ' / ' + DATA.watchlist_size })),
         el('div', { class: 'fact' }, el('span', { text: 'Pre-token rows scored' }), el('b', { text: String(DATA.board_size) })),
-        el('div', { class: 'fact' }, el('span', { text: 'Early rows below the floor' }), el('b', { text: String(DATA.early_size) })),
+        el('div', { class: 'fact' }, el('span', { text: 'Early rows below the floor' }), el('b', { text: String(belowFloor) })),
+        el('div', { class: 'fact' }, el('span', { text: 'Above the floor added' }), el('b', { text: String(DATA.above_floor_size) })),
         el('div', { class: 'fact' }, el('span', { text: 'Wrapped / staked set aside' }), el('b', { text: String(DATA.early_excluded) })),
         el('div', { class: 'fact' }, el('span', { text: 'Live-token protocols set aside' }), el('b', { text: String(DATA.live_size) }))
       )
@@ -268,6 +276,13 @@
             return el('tr', null, el('td', { text: c.category }), el('td', { class: 'num', text: String(c.multiple) }), el('td', { class: 'num', text: String(c.comps) }));
           }))
         )
+      ),
+      el('div', { class: 'multiples' },
+        el('h3', { text: 'Above the floor: ' + DATA.above_floor_size + ' ranked, ' + DATA.above_floor_rejected + ' held back' }),
+        el('p', { class: 'sub', text: 'The watchlist is the floor, never the ceiling: 92 pre-token protocols sit at or above the $50M floor without being on it. Twelve pass the watchlist\u2019s own screen and are ranked by the same formula — ' + DATA.above_floor_included.join(', ') + '. Seven more pass the snapshot\u2019s fields but are held back, because the snapshot carries no parent-protocol field and cannot prove they are independent protocols rather than a product line, a regional shell, a second product of a protocol already ranked, an exchange, or a wrapped product. The list is written down here instead of pretended as a rule.' }),
+        el('ul', { class: 'sub' }, DATA.above_floor_rejected_list.map(function (r) {
+          return el('li', null, el('b', { text: r.slug }), document.createTextNode(': ' + r.reason));
+        }))
       )
     );
   }
@@ -283,6 +298,18 @@
     dialog.textContent = '';
     var steps = row.farm_steps || [];
     var recomputed = impliedOf(row, DATA.model);
+    var notes = [];
+    if (typeof row.multiple_comps === 'number' && row.multiple_comps < 2) {
+      notes.push('Category multiple is the overall median: this category has ' + (row.multiple_comps === 0 ? 'no live protocol' : 'only ' + row.multiple_comps + ' live protocol') + ' to compare against, so the board does not trust a single ratio.');
+    }
+    if (row.age_days === null || row.age_days === undefined) {
+      var lowAge = impliedWithMaturity(row, DATA.model, DATA.model.maturity_floor);
+      var highAge = impliedWithMaturity(row, DATA.model, DATA.model.maturity_floor + DATA.model.maturity_range);
+      notes.push('Listing date not in the snapshot — age assumed 365 days. At 0 days the implied value would be ' + fmtUsd(lowAge) + '; at 3 years, ' + fmtUsd(highAge) + '.');
+    }
+    if (row.change_7d === null || row.change_7d === undefined) {
+      notes.push('No 7-day change in the snapshot — scored at 0% growth.');
+    }
     dialog.appendChild(el('div', { class: 'detail-head' },
       el('div', null,
         el('span', { class: 'brand-name', text: 'Rank ' + row.rank + ' of ' + DATA.board_size + (isWatchlist(row) ? ' · watchlist' : '') }),
@@ -302,7 +329,8 @@
         el('div', null, el('span', { text: 'Maturity multiplier' }), el('b', { class: 'num', text: String(row.maturity_multiplier) })),
         el('div', null, el('span', { text: 'Implied value' }), el('b', { class: 'num', text: fmtUsd(row.implied_value_usd) }))
       ),
-      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (Math.abs(recomputed - row.implied_value_usd) <= Math.max(1000, row.implied_value_usd * 0.001) ? ', which agrees with the board\u2019s number to within rounding (the page carries the multiple to four decimals).' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
+      el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(recomputed) + (Math.abs(recomputed - row.implied_value_usd) <= Math.max(1000, row.implied_value_usd * 0.001) ? ', which agrees with the board\u2019s number to within rounding (the page carries the multiple to four decimals).' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' }),
+      notes.map(function (n) { return el('p', { class: 'sub', text: n }); })
     ));
     dialog.appendChild(el('section', { class: 'detail-section' },
       el('h3', { text: 'Farm plan' }),
