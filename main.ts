@@ -1,16 +1,16 @@
-// Token Radar, model radar-2 (Node 22, standard library only).
+// Token Radar, model radar-3 (Node 22, standard library only).
 //
 // This program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), scores
-// every pre-token protocol with the radar-2 model in lib/model.ts, writes the ranked board to
+// every pre-token protocol with the radar-3 model in lib/model.ts, writes the ranked board to
 // /output/board.json, and copies this repository's dashboard/ and screenshots/ to /output. Last,
 // it writes /output/dossier.json, the summary the judge reads, with the vendored make.fun library.
 //
-// radar-2 against the starter (radar-1): the implied value is TVL times the market's own multiple
-// for the protocol's category (the median market-cap / TVL of that category's live-token protocols,
-// computed from the snapshot at run time, clamped to [0.05, 0.80]), times a saturating growth
-// multiplier and a wider maturity multiplier; the early radar carries every rankable pre-token
-// protocol below the watchlist floor instead of the top 160 by TVL, and it sets bridges and
-// liquid-staking products aside, since those wrap a token that already trades. The farm plan is
+// radar-3 against radar-2: the formula is untouched. The board grows from 183 to 195 rows by
+// ranking twelve pre-token protocols above the $50M floor that pass the watchlist's own screen
+// (ABOVE_FLOOR_INCLUDE in lib/model.ts, with the seven held back named in
+// ABOVE_FLOOR_REJECTED); the farm plans are branched by category, chain family and size, so a
+// Bitcoin row is no longer told to hold ETH; and each row now carries how many live comps stand
+// behind its multiple, so the dashboard can say where the number comes from. The farm plan is
 // seven steps per protocol, each with a cost and a time, and the page renders the plan board.json
 // carries, so the screenshots and the board can never drift apart.
 //
@@ -23,14 +23,17 @@
 // Runbook: what this program does, in order, and what it refuses to do.
 // - It reads one sealed snapshot: a JSON file with an as-of date, a source,
 //   a watchlist floor in dollars, a protocols array and a watchlist of slugs.
-// - It scores every protocol with the radar-2 model in lib/model.ts and
-//   builds a board of 183 rows on the shipped snapshot: 40 watchlist slugs
-//   plus 143 early rows below the floor.
+// - It scores every protocol with the radar-3 model in lib/model.ts and
+//   builds a board of 195 rows on the shipped snapshot: 40 watchlist slugs
+//   plus 143 early rows below the floor plus 12 above-floor rows that pass
+//   the watchlist's own screen. A listed above-floor slug that is missing
+//   from the snapshot, records a token, or fails the rankable screen stops
+//   the run with the slug named in the error.
 // - It writes five things to the output directory: board.json with the rows,
 //   data.js with the same board for the dashboard, a copy of dashboard/,
 //   a copy of screenshots/, and dossier.json built by the vendored library.
 // - The board's gate runs before anything is written. A board that misses a
-//   watchlist slug, breaks the 1-to-183 ranks, rises in implied value, ties
+//   watchlist slug, breaks the 1-to-195 ranks, rises in implied value, ties
 //   every row flat, or carries a farm plan outside 3 to 12 steps is refused
 //   on stderr and the program exits 1 with no output written.
 // - A missing snapshot stops the program with exit code 2 and the path it
@@ -124,6 +127,6 @@ const dossier = buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots:
 writeFileSync(join(out, 'dossier.json'), dossier);
 
 process.stdout.write(
-  `token radar (${MODEL_VERSION}): ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.early_excluded} wrapped/staked set aside, ${radar.live_size} live set aside)\n` +
+  `token radar (${MODEL_VERSION}): ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.above_floor_size} above the floor, ${radar.early_excluded} wrapped/staked set aside, ${radar.live_size} live set aside)\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (3 files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')} (${dossier.length} bytes)\n`,
 );
